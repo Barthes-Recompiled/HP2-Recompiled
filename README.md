@@ -18,7 +18,8 @@ Features beyond the original:
 - **Controls:** keyboard and mouse with rebinding and a movement pace on the mouse wheel; controller remapping,
   deadzones and vibration strength.
 - **Accessibility:** colour-blind correction filters.
-- **In the game's own menus:** Settings pages in the title and pause menus, Button Mapping, Quit To Desktop.
+- **In the game's own menus:** Settings pages in the title and pause menus, Button Mapping, Quit To Desktop, and
+  Save Game in the pause menu.
 - **Quicker play:** cutscene fast-forward and start-up logo skip.
 - **Smooth play:** shaders prepared ahead.
 
@@ -76,6 +77,8 @@ for one disc and says so if it is given the other, so each release has a `USA` a
 
 - **Settings** in the title menu and the pause menu: Gameplay, Graphics and Controls pages in the game's own font,
   including Button Mapping (press the action, then the controller button).
+- **Save Game** in the pause menu: the save screen a save point opens, from anywhere. A game saved this way starts at
+  the last save point or the way into the area you were in.
 - **F10** anywhere: every option, over the game.
 - **Alt+Enter** switches windowed / borderless; **Alt+F4** quits, as does **Quit To Desktop** in the menus.
 
