@@ -890,8 +890,14 @@ public:
     void SetGamma(const uint8_t* ramp) override;
     void Occlusion(const State& s, const float p[kOcclusionParams]) override;
     void KeepVertices(int mode) override {
+        if (mode == 1) std::swap(kept_, kept_before_);  // the frame before's, for BlendVertices
         keep_mode_ = mode;
         keep_draw_ = 0;
+        blend_prev_ = -1;
+    }
+    void BlendVertices(int32_t prev, float alpha) override {
+        blend_prev_ = prev;
+        blend_alpha_ = alpha;
     }
     void OcclusionOn(const Surface& rts, const Surface& zss, const Viewport& v, const float p[kOcclusionParams]);
 
@@ -1350,10 +1356,14 @@ private:
         std::array<uint32_t, 16> bytes{};
         std::vector<uint8_t> data;
     };
-    std::vector<KeptDraw> kept_;
+    std::vector<KeptDraw> kept_, kept_before_;  // this frame's draws, the frame before's
     int keep_mode_ = 0;
     uint32_t keep_draw_ = 0;
+    int32_t blend_prev_ = -1;
+    float blend_alpha_ = 1.0f;
+    std::vector<uint8_t> blended_;  // a draw's buffer with its positions blended
     void KeepOrReuse(uint32_t draw, Assembled& a);
+    void BlendPositions(const KeptDraw& was, Assembled& a);
     bool tearing_ = false;
     uint64_t presents_ = 0;
     std::chrono::steady_clock::time_point fps_t_ = std::chrono::steady_clock::now();
@@ -4357,6 +4367,53 @@ void D3D12Backend::KeepOrReuse(uint32_t draw, Assembled& a) {
     }
 }
 
+// xboxrecomp: smooth motion. Most geometry moves by its constants, which Pass blends; some the title moves on the
+// CPU, writing new positions into the vertices each frame (Harry's hair), and drawn with the newest ones it ran ahead
+// of the head it sits on. With the matching draw of the frame before kept in the same layout, float positions (v0)
+// are blended alpha of the way too. A vertex that moved over half the mesh's size is another mesh in the same memory
+// (a reused buffer), and then the draw is left as it is.
+void D3D12Backend::BlendPositions(const KeptDraw& was, Assembled& a) {
+    if (!(a.regs & 1)) return;
+    const VertexElement& e = a.elements[0];
+    const bool f4 = e.format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+    if (!f4 && e.format != DXGI_FORMAT_R32G32B32_FLOAT) return;
+    const uint32_t b = e.buffer;
+    if (b >= a.buffer_count || was.count != a.buffer_count) return;
+    for (uint32_t i = 0; i < a.buffer_count; i++)
+        if (was.bytes[i] != a.buffers[i].bytes) return;
+    const VertexBuffer& vb = a.buffers[b];
+    if (!vb.src || !vb.stride || vb.bytes < e.offset + 12u) return;
+    size_t at = 0;
+    for (uint32_t i = 0; i < b; i++) at += was.bytes[i];
+    const uint8_t* old = was.data.data() + at;
+    if (std::memcmp(old, vb.src, vb.bytes) == 0) return;  // the CPU did not touch it
+    const uint32_t n = (vb.bytes - e.offset - 12u) / vb.stride + 1;
+    float lo[3] = {3.4e38f, 3.4e38f, 3.4e38f}, hi[3] = {-3.4e38f, -3.4e38f, -3.4e38f}, moved = 0;
+    for (uint32_t v = 0; v < n; v++) {
+        float p[3], q[3];
+        std::memcpy(p, old + size_t(v) * vb.stride + e.offset, 12);
+        std::memcpy(q, vb.src + size_t(v) * vb.stride + e.offset, 12);
+        for (int k = 0; k < 3; k++) {
+            lo[k] = std::min(lo[k], q[k]);
+            hi[k] = std::max(hi[k], q[k]);
+            moved = std::max(moved, std::fabs(q[k] - p[k]));
+        }
+    }
+    const float size = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+    if (!(moved <= 0.5f * size)) return;  // NaN too
+    blended_.assign(vb.src, vb.src + vb.bytes);
+    const float t = blend_alpha_;
+    for (uint32_t v = 0; v < n; v++) {
+        float p[3], q[3];
+        uint8_t* dst = blended_.data() + size_t(v) * vb.stride + e.offset;
+        std::memcpy(p, old + size_t(v) * vb.stride + e.offset, 12);
+        std::memcpy(q, dst, 12);
+        for (int k = 0; k < 3; k++) q[k] = p[k] + (q[k] - p[k]) * t;
+        std::memcpy(dst, q, 12);
+    }
+    a.buffers[b].src = blended_.data();
+}
+
 void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (cap_) CapStep(s.rt);
     g_ls_draws++;
@@ -4364,7 +4421,12 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     const uint32_t draw_index = keep_draw_++;
     bool assembled = Assemble(s, prim, start, count, indices, a);
     if (!assembled) return CountDrop(kDropAssemble);
-    if (keep_mode_) KeepOrReuse(draw_index, a);
+    if (keep_mode_) {
+        KeepOrReuse(draw_index, a);
+        if (blend_prev_ >= 0 && size_t(blend_prev_) < kept_before_.size() && blend_alpha_ != 1.0f)
+            BlendPositions(kept_before_[size_t(blend_prev_)], a);
+        blend_prev_ = -1;
+    }
     // a versus level's first frame draws everything once (thousands of draws, over 64 MB): past the ring every upload
     // was a buffer of its own, seconds of creating and then freeing them
     if (CurrentFrame().used > kUploadSize - kUploadReserve) {

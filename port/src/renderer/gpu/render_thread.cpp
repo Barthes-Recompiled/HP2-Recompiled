@@ -765,6 +765,7 @@ private:
                         for (uint32_t r = 0; r < 4; r++) BlendRow(w + r * 4, o + r * 4, alpha, out + r * 4);
                     }
                 }
+                inner_->BlendVertices(blend ? m : -1, alpha);
                 if (first) Timed(*b, c, index - 1);
                 else Execute(*b, c);
                 if (blend) {  // the frame's own values back, for the deltas after it

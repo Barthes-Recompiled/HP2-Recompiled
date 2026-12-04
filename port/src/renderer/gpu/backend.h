@@ -48,6 +48,9 @@ public:
     // draw's vertices as they are now; 2: the same draws again for an in-between frame, draw them with the kept
     // vertices, not the memory the title is already rewriting for its next frame; 0: neither
     virtual void KeepVertices(int /*mode*/) {}
+    // the next draw matches draw prev of the frame before (-1 none): positions the title rewrote on the CPU between
+    // the two frames are blended alpha of the way, as its constants are
+    virtual void BlendVertices(int32_t /*prev*/, float /*alpha*/) {}
 
     // the XDK's fences and busy checks against the render thread; a backend that draws at once is never behind
     virtual uint32_t Fence() { return ++fence_; }
