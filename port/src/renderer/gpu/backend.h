@@ -44,6 +44,13 @@ public:
     // scale, its x and y centre, then view z = p[4] / (ndc depth - p[5]), then the fog already drawn:
     // amount p[8] * saturate(p[6] * view z + p[7]), then p[9]: 1 for GTAO, 0 for SSAO
     virtual void Occlusion(const State&, const float /*p*/[kOcclusionParams]) {}
+    // xboxrecomp: smooth motion's in-between frames. 1: the draws that follow are a frame's first pass, keep each
+    // draw's vertices as they are now; 2: the same draws again for an in-between frame, draw them with the kept
+    // vertices, not the memory the title is already rewriting for its next frame; 0: neither
+    virtual void KeepVertices(int /*mode*/) {}
+    // the next draw matches draw prev of the frame before (-1 none): positions the title rewrote on the CPU between
+    // the two frames are blended alpha of the way, as its constants are
+    virtual void BlendVertices(int32_t /*prev*/, float /*alpha*/) {}
 
     // the XDK's fences and busy checks against the render thread; a backend that draws at once is never behind
     virtual uint32_t Fence() { return ++fence_; }
@@ -69,6 +76,10 @@ inline std::atomic<int> g_in_splash{0};
 inline std::atomic<bool> g_shown_splash{false};  // the frame on screen was presented 4:3
 // the game side drew a 4:3 picture this frame (versus' loading page): the next Swap shows it 4:3, whatever drew after
 inline std::atomic<bool> g_splash_next{false};
+
+// xboxrecomp: smooth motion (render_thread.cpp): the QPC time on the title's 59.94 Hz grid that the frame being
+// recorded started at (hle_d3d8.cpp's Pace), the time its picture stands for
+inline std::atomic<int64_t> g_frame_grid_qpc{0};
 
 // F3: save the next frame, every draw and target, under captures
 inline std::atomic<bool> g_capture{false};

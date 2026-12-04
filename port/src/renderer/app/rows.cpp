@@ -23,7 +23,7 @@ enum Id {
     kBrightness, kContrast, kFpsCounter, kDrawAll, kBloom, kBloomStrength, kSharpen, kSaturation, kVibrance, kWarmth,
     kVignette, kGrain, kSpeakers, kKbm, kMouseSensitivity, kMouseInvertY, kMoveMode, kController, kBackgroundPad, kDeadzoneLeft,
     kSensitivityLeft, kDeadzoneRight, kCameraSpeed, kInvertX, kInvertY, kVibration, kVibrationStrength, kCutsceneSkip,
-    kIntroSkip, kColorBlind, kColorBlindStrength, kExploreGrounds, kBroomLandFlat, kDebugKeys, kAudioTrace, kIds
+    kIntroSkip, kColorBlind, kColorBlindStrength, kExploreGrounds, kBroomLandFlat, kDebugKeys, kAudioTrace, kFps, kIds
 };
 
 // how a row's value reads and steps: an on / off flag, a list of choices, or a range; the display mode, aspect ratio,
@@ -114,6 +114,7 @@ const Def kDefs[kIds] = {
     /* kBroomLandFlat */ Flag(&S::broom_land_flat),
     /* kDebugKeys */ Flag(&S::debug_keys),
     /* kAudioTrace */ Flag(&S::audio_trace),
+    /* kFps */ {.value = &S::fps_limit, .choices = kFpsChoices, .names = kFpsChoiceNames, .count = int(kFpsChoiceCount)},
 };
 
 using rows::Kind;
@@ -128,6 +129,7 @@ const Row kGraphicsRows[] = {
     Val(kResolution, "Resolution", true),
     Val(kAspect, "Aspect ratio", true),
     Val(kVsync, "Vsync", true),
+    Val(kFps, "Frame rate", true),
     Val(kFov, "Field of view", true),
     Head("Resolution"),
     Val(kInternal, "Internal resolution"),

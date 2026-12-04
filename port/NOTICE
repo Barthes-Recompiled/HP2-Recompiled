@@ -23,4 +23,11 @@ includes:
                        licence, in the file's header (its notice is not
                        required in binary distributions).
 
+  src/renderer/gpu/render_thread.cpp (smooth motion)
+                       In-between frames written after the method of the
+                       Nightfire Windows port (native/action/runtime/lean/
+                       lean_interp.inc): draw matching and constant blending.
+                       No code copied. Copyright (c) 2026 Nightfire Windows
+                       Port contributors, MIT licence.
+
 The Harry Potter game is not included and is not covered by these licences.

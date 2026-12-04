@@ -15,6 +15,15 @@ namespace app {
 enum class DisplayMode : uint32_t { Windowed, Borderless, Fullscreen };  // as xboxrecomp's XBOX_DISPLAY_*
 enum class AspectMode : uint32_t { Standard, Wide, Stretch };            // 4:3, 16:9, stretch
 enum ColorBlind : uint32_t { kCbOff, kCbProtanopia, kCbDeuteranopia, kCbTritanopia };
+// xboxrecomp: fps_limit's choices (settings, F10 panel), after Philosopher's Stone's list. 0 the game's own rate
+// (59.94: the game advances a fixed step a frame, so it keeps that rate whatever is chosen). Above it the render
+// thread shows in-between frames (gpu/render_thread.cpp, smooth motion): the newest game frame drawn again with each
+// draw's transforms blended from the frame before, up to the chosen rate; vsync caps it at the monitor's.
+constexpr uint32_t kFpsUnlocked = 1000;
+inline constexpr uint32_t kFpsChoices[] = {0, 120, 144, 165, 240, kFpsUnlocked};
+inline const char* const kFpsChoiceNames[] = {"Game's rate (60 fps)", "120 fps", "144 fps",
+                                             "165 fps", "240 fps", "Unlocked"};
+constexpr uint32_t kFpsChoiceCount = 6;
 
 // xboxrecomp: the pad's inputs in one order, the analog buttons as the Xbox's bAnalogButtons (A B X Y Black White LT
 // RT) then the digital ones as wButtons' bits (Up Down Left Right Start Back LThumb RThumb)
@@ -71,7 +80,7 @@ struct Settings {
     bool async_shaders = true;         // RECOMP_ASYNC_SHADERS=0: wait for every pipeline
     bool start_menu = false;           // xboxrecomp: the settings page before the game starts (RECOMP_START_MENU); Barthes Launcher's Game settings turns it on
     // xboxrecomp: frame rate, accessibility and controls (input.cpp, the final pass)
-    uint32_t fps_limit = 0;            // 0 the game's own rate, 30: each frame two vblanks at least
+    uint32_t fps_limit = 0;            // kFpsChoices: 0 the game's own rate, above it smooth motion up to that rate
     bool audio_trace = false;          // xboxrecomp: F10 Debug: [DSOUND] lines for each sound (not saved)
     bool debug_keys = false;           // xboxrecomp: F7/F8/F9 renderer debug keys (also RECOMP_DEBUG_KEYS)
     bool grounds_warps = false;        // xboxrecomp: the grounds' path warps (tools/patch_gen.py, sub_000E6860); off: Harry walks on past them
