@@ -209,6 +209,7 @@ void Pace() {
         Sleep(left > 1 ? DWORD(left - 1) : 0);
         QueryPerformanceCounter(&now);
     }
+    gpu::g_frame_grid_qpc.store(next.QuadPart);  // xboxrecomp: the next frame's place on the grid (smooth motion)
     next.QuadPart += period;
 }
 

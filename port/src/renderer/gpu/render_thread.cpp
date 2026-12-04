@@ -7,8 +7,8 @@
 // the render thread shows frames in between instead: it holds each frame's commands until its Present, draws the
 // frame once (that pass also does the read-backs and late copies), then draws it again as often as the chosen rate
 // allows until the next one comes, each draw's vertex shader constants and transforms blended from its matching draw
-// in the frame before: alpha = time since the frame was first drawn / the time between game frames, so the picture
-// runs one game frame behind and moves on smoothly. Draws are matched by shaders, textures, target, primitive and
+// in the frame before, alpha of the way for the moment the picture will be on screen (FirstPass, the timing notes
+// above it), so the picture runs about a game frame behind and moves on smoothly. Draws are matched by shaders, textures, target, primitive and
 // count, among equals by the nearest constants; a constant row that jumps (a camera cut) is not blended. The method
 // is that of the Nightfire Windows port's in-between frames (native/action/runtime/lean/lean_interp.inc, MIT license,
 // Copyright (c) 2026 Nightfire Windows Port contributors), written anew for this renderer. When the title waits on
@@ -122,6 +122,20 @@ std::atomic<uint32_t> g_direct[kDirectCount];
 
 bool Smooth() { return app::Get().fps_limit > 60; }
 
+double QpcInv() {
+    static const double inv = [] {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        return 1.0 / double(f.QuadPart);
+    }();
+    return inv;
+}
+double QpcS() {
+    LARGE_INTEGER n;
+    QueryPerformanceCounter(&n);
+    return double(n.QuadPart) * QpcInv();
+}
+
 // a constant row (4 floats) of an in-between frame: b, the frame's own, blended from a, its matching draw's. A row
 // that changes by more than half its size in a game frame is a cut or a teleport, not motion, and is not blended;
 // rows below 1 in size always blend (values near zero change sign as they animate). After lean_interp.inc (MIT).
@@ -218,6 +232,9 @@ public:
         c.a = pillarbox;
         c.s1 = front;
         c.s1.header = Header(front.header);
+        int64_t grid = g_frame_grid_qpc.load();  // xboxrecomp: smooth motion, the time this frame's picture stands for
+        c.data = Put(&grid, sizeof(grid));
+        c.size = sizeof(grid);
         cur_->cmds.push_back(c);
         Use(front.header);
         uint64_t id = Submit();
@@ -453,7 +470,7 @@ private:
         std::vector<std::array<float, 4>> vsc;
         std::vector<std::array<float, 16>> xf;
         std::vector<int32_t> match;  // the matching draw in the frame before, -1 none
-        Clock::time_point t;         // first drawn
+        double t = 0;                // the title's grid time it stands for (QPC, s)
         bool valid = false;
     };
 
@@ -469,7 +486,8 @@ private:
                 std::unique_lock lock(m_);
                 auto ready = [&] { return stop_ || !queue_.empty() || urgent_; };
                 if (replay_on_) {
-                    replay = !cv_.wait_until(lock, replay_at_, ready);
+                    double wait = std::max(0.0, replay_at_ - QpcS());
+                    replay = !cv_.wait_for(lock, std::chrono::duration<double>(wait), ready);
                 } else {
                     cv_.wait(lock, ready);
                 }
@@ -701,7 +719,7 @@ private:
                     continue;
                 }
                 int32_t m = p && di < f.match.size() ? f.match[di] : -1;
-                bool blend = m >= 0 && alpha < 1.0f;
+                bool blend = m >= 0 && alpha != 1.0f;
                 if (blend) {
                     const float* own = f.vsc[size_t(di) * kRows].data();
                     const float* was = p->vsc[size_t(m) * kRows].data();
@@ -725,60 +743,138 @@ private:
         }
     }
 
-    // a held frame came whole: drawn once as the frame before it (alpha 0), then in-between frames toward it
+    // xboxrecomp: smooth motion timing. Each picture is drawn for the moment it will be on screen: with vsync, the
+    // vblank after the last picture's (the refresh period from the window's monitor mode, refined by the swap chain's
+    // pace); without, now. A frame stands for its place on the title's 59.94 Hz grid (hle_d3d8.cpp Pace stamps it),
+    // not for when it reaches this thread, and the picture runs delay_ behind that grid: how late frames are first
+    // shown, averaged. Around a frame that comes a little early or late, alpha runs past 0 or 1 (the same blend
+    // extends the motion in a straight line) instead of holding the picture still.
+    static constexpr float kAlphaMin = -0.5f, kAlphaMax = 1.5f;
+
+    static double FrameStamp(const Frame& f) {
+        const Batch& b = *f.batches.back();
+        const Cmd& c = b.cmds.back();
+        int64_t grid = 0;
+        if (c.op == Op::Present && c.size == sizeof(grid)) std::memcpy(&grid, b.bytes.data() + c.data, sizeof(grid));
+        return double(grid) * QpcInv();
+    }
+
+    // the window's monitor's refresh period, every 2 s (the window can move, the mode can change)
+    void CheckRefresh(double now) {
+        if (now - refresh_checked_ < 2.0) return;
+        refresh_checked_ = now;
+        HMONITOR mon = MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (!GetMonitorInfoW(mon, &mi) || !EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) ||
+            dm.dmDisplayFrequency < 24)
+            return;
+        double mode = 1.0 / double(dm.dmDisplayFrequency);  // whole Hz: 143 for 143.98, refined in Shown
+        mode_refresh_ = mode;
+        if (std::fabs(refresh_ - mode) > 0.03 * mode) refresh_ = mode;
+    }
+
+    // with vsync: refresh periods between pictures for the chosen rate (unlocked, or a rate at or above the
+    // monitor's: every vblank)
+    int Every() const {
+        uint32_t fps = app::Get().fps_limit;
+        if (fps >= app::kFpsUnlocked || fps == 0) return 1;
+        return std::max(1, int(std::lround(1.0 / (refresh_ * fps))));
+    }
+
+    // when a picture presented now will be on screen, n refresh periods after the last one at least
+    double ShowTime(double now, int n) const {
+        if (!app::Get().vsync) return now;
+        const double r = refresh_;
+        double d = presented_ > 0 ? presented_ + (std::floor(std::max(0.0, now - presented_) / r) + 1) * r : now + r;
+        if (d < last_show_ + (n - 0.5) * r) d = last_show_ + n * r;
+        return d;
+    }
+
+    float Alpha(double t, double show) const {
+        return float(std::clamp((show - delay_ - t) / period_, double(kAlphaMin), double(kAlphaMax)));
+    }
+
+    // a picture went to the swap chain: the vsync pace, and when to draw the next one
+    void Shown(double show) {
+        const double now = QpcS();
+        const bool vsync = app::Get().vsync;
+        if (vsync && presented_ > 0) {
+            double dt = now - presented_;
+            if (dt > 0.8 * refresh_ && dt < 1.25 * refresh_) refresh_ += 0.05 * (dt - refresh_);
+            // a picture slower to draw than a refresh is not the monitor's pace: stay by its mode's rate
+            if (mode_refresh_ > 0) refresh_ = std::clamp(refresh_, mode_refresh_ * 0.99, mode_refresh_ * 1.01);
+        }
+        presented_ = now;
+        last_show_ = show;
+        shown_frames_++;
+        if (vsync) {
+            replay_at_ = show + (Every() - 2) * refresh_;  // drawn while the one before it waits for its vblank
+        } else {
+            uint32_t fps = app::Get().fps_limit;
+            replay_at_ = now + (fps >= app::kFpsUnlocked || fps == 0 ? 0.0 : 1.0 / fps);
+        }
+    }
+
+    // a held frame came whole: drawn once (with its read-backs and late copies), blended from the frame before as
+    // its picture's moment asks, then in-between frames toward it
     void FirstPass() {
         Frame& f = spare_;
         f.batches.swap(held_);
         held_.clear();
         f.base = state_;
         Record(f);
-        bool blend = shown_.valid;
+        const bool blend = shown_.valid;
         if (blend) Match(f, shown_);
         else f.match.clear();
-        Pass(f, blend ? &shown_ : nullptr, 0.0f, true);
-        f.end = state_;
-        f.t = Clock::now();
-        f.valid = true;
+        f.t = FrameStamp(f);
+        const double now = QpcS();
+        if (f.t <= 0 || f.t > now + 0.1) f.t = now;  // no stamp: now
+        if (shown_.valid && f.t < shown_.t + 0.003) f.t = shown_.t + period_;  // a present off the grid (a movie's)
         if (shown_.valid) {
-            double dt = std::chrono::duration<double>(f.t - shown_.t).count();
-            if (dt > 0.002 && dt < 0.1) period_ = period_ * 0.9 + std::clamp(dt, 0.004, 0.05) * 0.1;
+            double dt = f.t - shown_.t;
+            if (dt > 0.003 && dt < 0.1) period_ = dt;  // grid steps: 16.68 ms, shorter while a cutscene fast-forwards
         }
+        CheckRefresh(now);
+        const double show = ShowTime(now, 1);
+        const double late = show - f.t;
+        if (delay_ < 0) delay_ = late;
+        float alpha = blend ? Alpha(f.t, show) : 1.0f;
+        if (alpha < 0.0f || alpha > 1.0f) extrapolated_++;
+        Pass(f, blend ? &shown_ : nullptr, alpha, true);
+        if (late > 0 && late < 0.1) delay_ += 0.05 * (late - delay_);  // a load's long frame does not count
+        f.end = state_;
+        f.valid = true;
         Release(prev_);
         std::swap(prev_, shown_);
         std::swap(shown_, spare_);
         game_frames_++;
-        shown_frames_++;
+        Shown(show);
         replay_on_ = Smooth() && prev_.valid;
-        replay_at_ = shown_.t + Interval();
     }
 
-    // between in-between frames: the chosen rate's period (unlocked: none, vsync paces it)
-    static Clock::duration Interval() {
-        uint32_t fps = app::Get().fps_limit;
-        if (fps <= 60 || fps >= app::kFpsUnlocked) return Clock::duration::zero();
-        return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / fps));
-    }
-
-    // an in-between frame: the newest frame again, alpha of the way from the frame before
+    // an in-between frame: the newest frame again, blended from the frame before for the moment it will show
     void Replay() {
         if (!shown_.valid || !prev_.valid || !Smooth()) {
             replay_on_ = false;
             return;
         }
-        auto now = Clock::now();
-        float alpha = float(std::chrono::duration<double>(now - shown_.t).count() / period_);
-        bool last = alpha >= 1.0f;
-        if (last) alpha = 1.0f;
+        const double now = QpcS();
+        CheckRefresh(now);
+        const double show = ShowTime(now, Every());
+        const float alpha = Alpha(shown_.t, show);
+        if (alpha >= kAlphaMax) {  // the next frame is late: the picture holds until it comes
+            replay_on_ = false;
+            holds_++;
+            return;
+        }
+        if (alpha < 0.0f || alpha > 1.0f) extrapolated_++;
         state_ = shown_.base;
         Pass(shown_, &prev_, alpha, false);
         state_ = shown_.end;
-        shown_frames_++;
-        if (last) {
-            replay_on_ = false;  // the newest frame as it is, until the next one comes
-            return;
-        }
-        replay_at_ += Interval();
-        if (replay_at_ < now) replay_at_ = now;
+        Shown(show);
     }
 
     // [SMOOTH] every 10 s while it is on
@@ -790,6 +886,9 @@ private:
         if (!game_frames_ && !direct_frames_) return;
         uint32_t d[kDirectCount];
         for (int i = 0; i < kDirectCount; i++) d[i] = g_direct[i].exchange(0);
+        LOGI("[SMOOTH] refresh %.2f Hz, vsync %d, picture %.1f ms behind the title; held %u, extrapolated %u",
+             1.0 / refresh_, int(app::Get().vsync), delay_ * 1000, holds_, extrapolated_);
+        holds_ = extrapolated_ = 0;
         LOGI("[SMOOTH] %.1f game frames/s, %.1f shown/s, game frame %.2f ms, draws matched %.0f%%, frames drawn at once "
              "%u (title waited: read-back %u, resource %u, fence %u, flush %u, copy %u; kept polling: busy %u, fence %u)",
              game_frames_ / el, shown_frames_ / el, period_ * 1000,
@@ -868,8 +967,14 @@ private:
     State scratch_;
     std::vector<Batch*> held_;
     bool in_frame_ = false, hold_ = false, force_direct_ = false, replay_on_ = false;
-    Clock::time_point replay_at_, stats_t_ = Clock::now();
+    Clock::time_point stats_t_ = Clock::now();
+    double replay_at_ = 0;              // the next in-between frame is drawn (QPC, s)
     double period_ = 1001.0 / 60000.0;  // between game frames, s
+    double delay_ = -1;                 // how far the picture runs behind the title's grid, s (-1 not yet known)
+    double refresh_ = 1.0 / 60;         // the monitor's refresh period, s
+    double mode_refresh_ = 0;           // the same from its display mode (whole Hz), s
+    double last_show_ = 0, presented_ = 0, refresh_checked_ = 0;  // QPC, s
+    uint32_t holds_ = 0, extrapolated_ = 0;
     uint32_t game_frames_ = 0, shown_frames_ = 0, direct_frames_ = 0;
     uint64_t matched_ = 0, unmatched_ = 0;
     bool urgent_ = false;  // under m_: the title waits on the GPU

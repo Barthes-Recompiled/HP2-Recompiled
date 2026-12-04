@@ -70,6 +70,10 @@ inline std::atomic<bool> g_shown_splash{false};  // the frame on screen was pres
 // the game side drew a 4:3 picture this frame (versus' loading page): the next Swap shows it 4:3, whatever drew after
 inline std::atomic<bool> g_splash_next{false};
 
+// xboxrecomp: smooth motion (render_thread.cpp): the QPC time on the title's 59.94 Hz grid that the frame being
+// recorded started at (hle_d3d8.cpp's Pace), the time its picture stands for
+inline std::atomic<int64_t> g_frame_grid_qpc{0};
+
 // F3: save the next frame, every draw and target, under captures
 inline std::atomic<bool> g_capture{false};
 
