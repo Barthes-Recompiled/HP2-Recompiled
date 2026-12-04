@@ -78,6 +78,10 @@ option. Aspect ratio and speaker changes apply at the next start.
 Only one copy of the game runs at a time: starting it again brings the
 running game to the front.
 
+Saving: "Save Game" in the pause menu opens the save screen that a save point
+opens, from anywhere. A game saved this way starts at the last save point or
+the way into the area you were in.
+
 Quitting: "Quit To Desktop" in the title menu or the pause menu, or Alt+F4.
 
 Keys that always work

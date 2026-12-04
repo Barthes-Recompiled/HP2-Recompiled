@@ -23,6 +23,13 @@
  * acts on are taken with the game's own sub_00039C10(buttons, pad), as the pause menu takes them; START still
  * closes the pause (Resume's way) from the new row.
  *
+ * "Save Game" goes first among the port's pause rows: it closes the pause as Resume does and then opens the game's own
+ * save screen, the one a save point opens, through sub_0004DD30. That routine is the save point's last step
+ * (sub_00054DB0 jumps to it): it copies the progress block (0x2064 bytes from 0x527B78) into the chosen save slot
+ * ([0x51DF64]) and puts the save screen (0x1E8058, its vtable 0x18707C) on the screen stack 0x1E7F9C. The save point
+ * first makes itself the start point ([0x527DFC]); from the pause that stays the one the game last set (a save point
+ * or the way into the area), so a saved game starts there. RECOMP_SAVE_ITEM=0 leaves the row out.
+ *
  * Built into the recompile with --exclude-manual ../hpcos/src/hle_frontend.c; gen/recomp_0004.c's sub_000FFE60,
  * gen/recomp_0000.c's sub_00033D40 and gen/recomp_0001.c's sub_0004E540 / sub_0004E9B0 bodies are renamed _gen by
  * hand until then. RECOMP_QUIT_ITEM=0 leaves both menus as they were.
@@ -48,7 +55,7 @@ enum {
     kLeft = 0x000004 | 0x400000, kRight = 0x000008 | 0x800000,  /* as the options' sliders read them (0x4CCE7) */
     kStart = 0x400,
     kText = 0x53E754, kTxtSure = 0xDDB,  /* "Are you sure?" */
-    kPausePage = 0x52FF40, kPauseSub = 0x52FF44, kPauseRow = 0x52FF48, kPauseOpts = 0x527F26, kPauseFont = 0x540128,
+    kPauseMode = 0x52FF3C, kPausePage = 0x52FF40, kPauseSub = 0x52FF44, kPauseRow = 0x52FF48, kPauseOpts = 0x527F26, kPauseFont = 0x540128,
     kPauseY = 0xD7, kPauseStep = 0x1E, kPauseTitleY = 0xC3, kBlink = 0x51D130,
     kLit = 0xFFFFFFFFu, kLitBlink = 0xFF000000u, kGold = 0xFFDCC828u, kYellow = 0xFFFFFF00u, kDim = 0xBB808080u,
 };
@@ -59,6 +66,7 @@ extern void sub_0004E540_gen(void);
 extern void sub_0004E9B0_gen(void);
 extern void sub_0001B900(void);
 extern void sub_0004E490(void);
+extern void sub_0004DD30(void);
 extern void sub_00032FD0(void);
 extern void sub_000330F0(void);
 extern void sub_000331A0(void);
@@ -75,7 +83,7 @@ extern void __stdcall xbox_HalReturnToFirmware(unsigned long routine);
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 
 /* the port's rows below the game's, in the title and the pause menu: none chosen, Settings or Quit To Desktop */
-enum { kXNone, kXSettings, kXQuit };
+enum { kXNone, kXSettings, kXQuit, kXSave };
 static int g_in_menu;       /* the title menu is running: its rows close up */
 static int g_title_row;     /* the title's row of the port's chosen (kX*) */
 static int g_title_ask;     /* the title asks "Are you sure?" */
@@ -83,6 +91,7 @@ static int g_title_yes;     /* ... with Yes lit (else No) */
 static int g_pause_row;     /* the pause menu's row of the port's chosen (kX*) */
 static int g_pause_ask;     /* ... and its "Are you sure?" box is up */
 static int g_pause_draw;    /* the pause menu is drawing */
+static int g_save_asked;    /* Save Game was chosen: the save screen opens once the pause has closed */
 
 /* the settings pages: which is up and where (0 none, 1 over the title, 2 in the pause menu) */
 enum { kPageSettings, kPageGameplay, kPageGraphics, kPageControls, kPageButtons };
@@ -109,6 +118,16 @@ static int enabled(void)
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("RECOMP_QUIT_ITEM");
+        on = !(e && *e == '0');
+    }
+    return on;
+}
+
+static int save_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_SAVE_ITEM");
         on = !(e && *e == '0');
     }
     return on;
@@ -215,7 +234,35 @@ static uint32_t settings_text(void)
     return guest_text("Settings", &va);
 }
 
-static uint32_t extra_text(int kind) { return kind == kXSettings ? settings_text() : quit_text(); }
+static uint32_t save_text(void)
+{
+    static uint32_t va;
+    return guest_text("Save Game", &va);
+}
+
+static uint32_t extra_text(int kind)
+{
+    return kind == kXSave ? save_text() : kind == kXSettings ? settings_text() : quit_text();
+}
+
+/* the port's pause rows in order under the game's: Save Game (unless RECOMP_SAVE_ITEM=0), Settings, Quit To Desktop */
+static int pause_extras(int *rows)
+{
+    int n = 0;
+    if (save_enabled()) rows[n++] = kXSave;
+    rows[n++] = kXSettings;
+    rows[n++] = kXQuit;
+    return n;
+}
+
+/* a port row's place among them (0 the first), -1 none */
+static int pause_extra_index(int kind)
+{
+    int rows[3], n = pause_extras(rows);
+    for (int i = 0; i < n; i++)
+        if (rows[i] == kind) return i;
+    return -1;
+}
 
 static uint32_t yes_text(void)
 {
@@ -589,9 +636,10 @@ void sub_00033D40(void)
             uint32_t ret_esp = g_esp;
             g_esp = s_esp;
             /* the port's rows under the last, lit as the pause menu lights its own (0x4EB90) */
-            for (int k = kXSettings; k <= kXQuit; k++)
-                draw_text(kPauseFont, g_pause_row == k ? lit_colour() : kGold, last + kPauseStep * (uint32_t)k,
-                          extra_text(k));
+            int rows[3], n = pause_extras(rows);
+            for (int i = 0; i < n; i++)
+                draw_text(kPauseFont, g_pause_row == rows[i] ? lit_colour() : kGold,
+                          last + kPauseStep * (uint32_t)(i + 1), extra_text(rows[i]));
             g_esp = ret_esp;
             return;
         }
@@ -742,15 +790,23 @@ void sub_0004E540(void)
         }
     } else if (!g_pause_row) {
         if ((p & kDown) && MEM32(kPauseSub) == 0 && (int32_t)MEM32(kPauseRow) == n - 1) {
+            int rows[3];
+            pause_extras(rows);
             take(kDown);
             sound(kSndMove);
-            g_pause_row = kXSettings;
+            g_pause_row = rows[0];
         }
     } else if (MEM32(kPauseSub) == 0) {
+        int rows[3], m = pause_extras(rows), at = pause_extra_index(g_pause_row);
         if (p & kStart) {
             /* START resumes from any row: hand it Resume's */
             g_pause_row = kXNone;
             MEM32(kPauseRow) = 0;
+        } else if ((p & kBtnA) && g_pause_row == kXSave) {
+            /* Resume's A closes the pause (its sound too); the save screen opens once it has */
+            g_pause_row = kXNone;
+            MEM32(kPauseRow) = 0;
+            g_save_asked = 1;
         } else if (p & kBtnA) {
             take(kBtnA);
             sound(kSndConfirm);
@@ -763,16 +819,16 @@ void sub_0004E540(void)
         } else if (p & kUp) {
             take(kUp | kDown);
             sound(kSndMove);
-            if (g_pause_row == kXQuit) {
-                g_pause_row = kXSettings;
+            if (at > 0) {
+                g_pause_row = rows[at - 1];
             } else {
                 g_pause_row = kXNone;
                 MEM32(kPauseRow) = n - 1;
             }
         } else if (p & kDown) {
             take(kDown);
-            if (g_pause_row == kXSettings) {
-                g_pause_row = kXQuit;
+            if (at >= 0 && at + 1 < m) {
+                g_pause_row = rows[at + 1];
                 sound(kSndMove);
             }
         }
@@ -783,6 +839,15 @@ void sub_0004E540(void)
         return;
     }
     sub_0004E540_gen();
+    if (g_save_asked) {
+        g_save_asked = 0;
+        if (!(MEM32(kPauseMode) & 0x300)) {  /* the pause is over (0x4E94E clears these) */
+            uint32_t s_eax = g_eax;
+            fprintf(stderr, "[MENU] Save Game: the save screen (slot %d)\n", (int)MEM32(0x51DF64));
+            call_guest(sub_0004DD30, 0, 0, NULL);
+            g_eax = s_eax;
+        }
+    }
 }
 
 /* the pause menu's drawing; a page in its place */
