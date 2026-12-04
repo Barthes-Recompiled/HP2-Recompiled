@@ -84,7 +84,7 @@ const Entry kEntries[] = {
     {"start_menu", "RECOMP_START_MENU", Kind::Bool, FIELD(start_menu), 0, 0,
      "the settings page before the game starts (aspect ratio, resolution, quality)"},
     {"fps_limit", "RECOMP_FPS_LIMIT", Kind::Fps, FIELD(fps_limit), 0, 0,
-     "frame rate: 0, the game's own (59.94; it advances a fixed step a frame, so no other rate)"},
+     "frame rate: 0 the game's own (59.94); 120, 144, 165, 240 or 'unlocked' show in-between frames (smooth motion) up to that rate, vsync caps it at the monitor's; the game itself keeps 59.94 (it advances a fixed step a frame)"},
     {"debug_keys", nullptr, Kind::Bool, FIELD(debug_keys), 0, 0,
      "renderer debug keys: F7 depth test always passes, F8 log depth for all draws, F9 alpha test off"},
     {"grounds_warps", "RECOMP_GROUNDS_WARPS", Kind::Bool, FIELD(grounds_warps), 0, 0,
@@ -200,8 +200,10 @@ bool Parse(Settings& s, const Entry& e, std::string v) {
             }
             return false;
         case Kind::Fps:
-            if (!_stricmp(v.c_str(), "unlocked")) return U(s, e) = 0, true;  // the old experimental mode, removed
-            if (v == "0" || v == "30") return U(s, e) = 0, true;  // 30 fps cap removed: an old '30' reads as the game's rate
+            if (!_stricmp(v.c_str(), "unlocked")) return U(s, e) = kFpsUnlocked, true;
+            for (uint32_t c : kFpsChoices)
+                if (v == std::to_string(c)) return U(s, e) = c, true;
+            if (v == "30" || v == "60") return U(s, e) = 0, true;  // 30 fps cap removed: an old '30' reads as the game's rate
             return false;
         case Kind::ColorBlind:
             for (uint32_t i = 0; i < 4; i++) {
@@ -229,7 +231,7 @@ std::string Format(Settings& s, const Entry& e) {
         case Kind::Bool: return B(s, e) ? "true" : "false";
         case Kind::Display: return std::string("'") + kDisplayNames[std::min(U(s, e), 2u)] + "'";
         case Kind::Aspect: return std::string("'") + kAspectNames[std::min(U(s, e), 2u)] + "'";
-        case Kind::Fps: return std::to_string(U(s, e));
+        case Kind::Fps: return U(s, e) == kFpsUnlocked ? "'unlocked'" : std::to_string(U(s, e));
         case Kind::ColorBlind: return std::string("'") + kColorBlindNames[std::min(U(s, e), 3u)] + "'";
         case Kind::Pad: return std::string("'") + kPadInputNames[std::min(U(s, e), kPadInputs - 1)] + "'";
         case Kind::Key: return std::string("'") + KeyName(U(s, e)) + "'";
