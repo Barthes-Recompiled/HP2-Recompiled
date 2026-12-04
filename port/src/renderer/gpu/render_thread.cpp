@@ -8,8 +8,9 @@
 // frame once (that pass also does the read-backs and late copies), then draws it again as often as the chosen rate
 // allows until the next one comes, each draw's vertex shader constants and transforms blended from its matching draw
 // in the frame before, alpha of the way for the moment the picture will be on screen (FirstPass, the timing notes
-// above it), so the picture runs about a game frame behind and moves on smoothly. Draws are matched by shaders, textures, target, primitive and
-// count, among equals by the nearest constants; a constant row that jumps (a camera cut) is not blended. The method
+// above it), so the picture runs about a game frame behind and moves on smoothly. Draws are matched by shaders, textures, mesh, target, primitive and
+// count, among equals by the nearest constants, and a match that moved far more than the frame's other draws is
+// another object of that mesh, not blended; a constant row that jumps (a camera cut) is not blended. The method
 // is that of the Nightfire Windows port's in-between frames (native/action/runtime/lean/lean_interp.inc, MIT license,
 // Copyright (c) 2026 Nightfire Windows Port contributors), written anew for this renderer. When the title waits on
 // a command of the frame being held (a read-back, a fence, a busy resource it keeps polling) that frame is drawn at
@@ -628,6 +629,10 @@ private:
                     mix(s.zs.data);
                     mix(uint64_t(c.a) << 32 | c.c);
                     mix(c.d);
+                    // which mesh, not only how it is drawn: two doors with one texture and count are two draws
+                    for (const auto& st : s.streams) mix(st.vb ? kernel::R32(st.vb + 4) : 0);
+                    mix(uint64_t(c.b) << 32 | s.base_vertex);
+                    mix(s.index_data);
                     f.keys.push_back(k);
                     f.vsc.insert(f.vsc.end(), s.vsc.begin(), s.vsc.end());
                     for (uint32_t x : kBlendTransforms) f.xf.push_back(s.transforms[x]);
@@ -700,7 +705,36 @@ private:
             i = i1;
             j = j1;
         }
+        DropFar(f, p);
         for (int32_t x : f.match) (x >= 0 ? matched_ : unmatched_)++;
+    }
+
+    // a match whose constants and world transform moved, for their size, over four times as far as this frame's
+    // usual draw that moved (the camera's own change, or the one object moving), and over 0.2 %, is another object of
+    // the same mesh (the shelf beside it, the door across the room) and not this one a game frame before: blended,
+    // it showed between the two and seemed to vanish and come back. Over 10 % is never one.
+    void DropFar(Frame& f, const Frame& p) {
+        const uint32_t n = uint32_t(f.keys.size());
+        std::vector<float> rel(n, -1.0f), moved;
+        for (uint32_t i = 0; i < n; i++) {
+            int32_t j = f.match[i];
+            if (j < 0) continue;
+            const float* a = f.vsc[size_t(i) * kRows].data();
+            const float* x = f.xf[size_t(i) * kXf + 2].data();
+            float size = 0;
+            for (uint32_t k = 0; k < kRows * 4; k++) size += std::fabs(a[k]);
+            for (uint32_t k = 0; k < 16; k++) size += std::fabs(x[k]);
+            rel[i] = size > 0 ? Distance(f, i, p, uint32_t(j), 3.4e38f) / size : 0.0f;
+            if (rel[i] > 0) moved.push_back(rel[i]);
+        }
+        float usual = 0;
+        if (!moved.empty()) {
+            std::nth_element(moved.begin(), moved.begin() + moved.size() / 2, moved.end());
+            usual = moved[moved.size() / 2];
+        }
+        const float limit = std::min(0.1f, std::max(4.0f * usual, 0.002f));
+        for (uint32_t i = 0; i < n; i++)
+            if (rel[i] > limit) f.match[i] = -1;
     }
 
     // a frame drawn: first, as it came (read-backs and late copies too), or again for an in-between frame; draws with
