@@ -889,6 +889,10 @@ public:
     void Flush() override;
     void SetGamma(const uint8_t* ramp) override;
     void Occlusion(const State& s, const float p[kOcclusionParams]) override;
+    void KeepVertices(int mode) override {
+        keep_mode_ = mode;
+        keep_draw_ = 0;
+    }
     void OcclusionOn(const Surface& rts, const Surface& zss, const Viewport& v, const float p[kOcclusionParams]);
 
 private:
@@ -1340,6 +1344,16 @@ private:
     std::mutex late_lock_;                      // DeliverLate runs on the title's thread
     std::atomic<uint64_t> presents_seen_{0};    // presents_ for DeliverLate
     Assembled asm_;  // kept between draws for its buffers
+    // xboxrecomp: smooth motion (KeepVertices): each draw's vertex buffers as its frame's first pass read them
+    struct KeptDraw {
+        uint32_t count = 0;
+        std::array<uint32_t, 16> bytes{};
+        std::vector<uint8_t> data;
+    };
+    std::vector<KeptDraw> kept_;
+    int keep_mode_ = 0;
+    uint32_t keep_draw_ = 0;
+    void KeepOrReuse(uint32_t draw, Assembled& a);
     bool tearing_ = false;
     uint64_t presents_ = 0;
     std::chrono::steady_clock::time_point fps_t_ = std::chrono::steady_clock::now();
@@ -4311,12 +4325,46 @@ void CountDrop(int why) {
 }
 }  // namespace
 
+// xboxrecomp: smooth motion. A frame's first pass keeps the bytes each draw's vertex buffers hold; its in-between
+// frames draw the same commands again while the title fills the next frame, often in the same memory (a lock that
+// does not wait, or one after the first pass), so they take the kept bytes instead: particles, shadows and other
+// rewritten geometry no longer flicker between this frame's, the next one's and half-written data. A draw whose
+// buffers come out a different size is left to read memory as before.
+void D3D12Backend::KeepOrReuse(uint32_t draw, Assembled& a) {
+    if (keep_mode_ == 1) {
+        if (kept_.size() <= draw) kept_.resize(draw + 1);
+        KeptDraw& k = kept_[draw];
+        k.count = a.buffer_count;
+        size_t total = 0;
+        for (uint32_t i = 0; i < a.buffer_count; i++) total += k.bytes[i] = a.buffers[i].bytes;
+        k.data.resize(total);
+        size_t at = 0;
+        for (uint32_t i = 0; i < a.buffer_count; i++) {
+            if (a.buffers[i].src && a.buffers[i].bytes) std::memcpy(k.data.data() + at, a.buffers[i].src, a.buffers[i].bytes);
+            at += a.buffers[i].bytes;
+        }
+        return;
+    }
+    if (draw >= kept_.size()) return;
+    const KeptDraw& k = kept_[draw];
+    if (k.count != a.buffer_count) return;
+    for (uint32_t i = 0; i < a.buffer_count; i++)
+        if (k.bytes[i] != a.buffers[i].bytes) return;
+    size_t at = 0;
+    for (uint32_t i = 0; i < a.buffer_count; i++) {
+        a.buffers[i].src = k.data.data() + at;
+        at += a.buffers[i].bytes;
+    }
+}
+
 void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (cap_) CapStep(s.rt);
     g_ls_draws++;
     Assembled& a = asm_;
+    const uint32_t draw_index = keep_draw_++;
     bool assembled = Assemble(s, prim, start, count, indices, a);
     if (!assembled) return CountDrop(kDropAssemble);
+    if (keep_mode_) KeepOrReuse(draw_index, a);
     // a versus level's first frame draws everything once (thousands of draws, over 64 MB): past the ring every upload
     // was a buffer of its own, seconds of creating and then freeing them
     if (CurrentFrame().used > kUploadSize - kUploadReserve) {

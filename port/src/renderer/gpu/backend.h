@@ -44,6 +44,10 @@ public:
     // scale, its x and y centre, then view z = p[4] / (ndc depth - p[5]), then the fog already drawn:
     // amount p[8] * saturate(p[6] * view z + p[7]), then p[9]: 1 for GTAO, 0 for SSAO
     virtual void Occlusion(const State&, const float /*p*/[kOcclusionParams]) {}
+    // xboxrecomp: smooth motion's in-between frames. 1: the draws that follow are a frame's first pass, keep each
+    // draw's vertices as they are now; 2: the same draws again for an in-between frame, draw them with the kept
+    // vertices, not the memory the title is already rewriting for its next frame; 0: neither
+    virtual void KeepVertices(int /*mode*/) {}
 
     // the XDK's fences and busy checks against the render thread; a backend that draws at once is never behind
     virtual uint32_t Fence() { return ++fence_; }

@@ -843,7 +843,9 @@ private:
         if (delay_ < 0) delay_ = late;
         float alpha = blend ? Alpha(f.t, show) : 1.0f;
         if (alpha < 0.0f || alpha > 1.0f) extrapolated_++;
+        inner_->KeepVertices(Smooth() ? 1 : 0);
         Pass(f, blend ? &shown_ : nullptr, alpha, true);
+        inner_->KeepVertices(0);
         if (late > 0 && late < 0.1) delay_ += 0.05 * (late - delay_);  // a load's long frame does not count
         f.end = state_;
         f.valid = true;
@@ -872,7 +874,9 @@ private:
         }
         if (alpha < 0.0f || alpha > 1.0f) extrapolated_++;
         state_ = shown_.base;
+        inner_->KeepVertices(2);
         Pass(shown_, &prev_, alpha, false);
+        inner_->KeepVertices(0);
         state_ = shown_.end;
         Shown(show);
     }
