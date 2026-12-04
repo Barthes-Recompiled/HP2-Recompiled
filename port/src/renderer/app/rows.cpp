@@ -129,7 +129,7 @@ const Row kGraphicsRows[] = {
     Val(kResolution, "Resolution", true),
     Val(kAspect, "Aspect ratio", true),
     Val(kVsync, "Vsync", true),
-    Val(kFps, "Frame rate"),
+    Val(kFps, "Frame rate", true),
     Val(kFov, "Field of view", true),
     Head("Resolution"),
     Val(kInternal, "Internal resolution"),
