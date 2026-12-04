@@ -9,7 +9,7 @@
 // allows until the next one comes, each draw's vertex shader constants and transforms blended from its matching draw
 // in the frame before, alpha of the way for the moment the picture will be on screen (FirstPass, the timing notes
 // above it), so the picture runs about a game frame behind and moves on smoothly. Draws are matched by shaders, textures, mesh, target, primitive and
-// count, among equals by the nearest constants, and a match that moved far more than the frame's other draws is
+// count (a draw left over by the same without the mesh: one written somewhere else each frame), among equals by the nearest constants, and a match that moved far more than the frame's other draws is
 // another object of that mesh, not blended; a constant row that jumps (a camera cut) is not blended. The method
 // is that of the Nightfire Windows port's in-between frames (native/action/runtime/lean/lean_interp.inc, MIT license,
 // Copyright (c) 2026 Nightfire Windows Port contributors), written anew for this renderer. When the title waits on
@@ -468,6 +468,7 @@ private:
         std::vector<Batch*> batches;
         State base, end;
         std::vector<uint64_t> keys;
+        std::vector<uint64_t> kinds;  // the key without the mesh: how it is drawn, for a mesh whose memory moves
         std::vector<std::array<float, 4>> vsc;
         std::vector<std::array<float, 16>> xf;
         std::vector<int32_t> match;  // the matching draw in the frame before, -1 none
@@ -609,6 +610,7 @@ private:
     void Record(Frame& f) {
         scratch_ = state_;
         f.keys.clear();
+        f.kinds.clear();
         f.vsc.clear();
         f.xf.clear();
         const Cmd& last = f.batches.back()->cmds.back();
@@ -629,6 +631,7 @@ private:
                     mix(s.zs.data);
                     mix(uint64_t(c.a) << 32 | c.c);
                     mix(c.d);
+                    f.kinds.push_back(k);
                     // which mesh, not only how it is drawn: two doors with one texture and count are two draws
                     for (const auto& st : s.streams) mix(st.vb ? kernel::R32(st.vb + 4) : 0);
                     mix(uint64_t(c.b) << 32 | s.base_vertex);
@@ -652,17 +655,31 @@ private:
         return d;
     }
 
-    // each draw of f with a draw of p of the same key: alone, that one; among many (every tree of one kind), the
-    // unused one with the nearest constants in a window around its place. After lean_interp.inc's interp_match (MIT).
+    // each draw of f with a draw of p of the same key (mesh included); then each draw left over with a leftover of p
+    // drawn the same way (a mesh the title writes somewhere else each frame: Harry's hair). Then DropFar.
     void Match(Frame& f, const Frame& p) {
         const uint32_t n = uint32_t(f.keys.size()), m = uint32_t(p.keys.size());
         f.match.assign(n, -1);
-        std::vector<std::pair<uint64_t, uint32_t>> a(n), b(m);
-        for (uint32_t i = 0; i < n; i++) a[i] = {f.keys[i], i};
-        for (uint32_t j = 0; j < m; j++) b[j] = {p.keys[j], j};
+        std::vector<uint8_t> used(m, 0);
+        MatchBy(f, p, f.keys, p.keys, used);
+        MatchBy(f, p, f.kinds, p.kinds, used);
+        DropFar(f, p);
+        for (int32_t x : f.match) (x >= 0 ? matched_ : unmatched_)++;
+    }
+
+    // the draws of f still unmatched with the unused draws of p of the same key: alone, that one; among many (every
+    // tree of one kind), the unused one with the nearest constants in a window around its place. After
+    // lean_interp.inc's interp_match (MIT).
+    void MatchBy(Frame& f, const Frame& p, const std::vector<uint64_t>& fk, const std::vector<uint64_t>& pk,
+                 std::vector<uint8_t>& used) {
+        std::vector<std::pair<uint64_t, uint32_t>> a, b;
+        for (uint32_t i = 0; i < uint32_t(fk.size()); i++)
+            if (f.match[i] < 0) a.push_back({fk[i], i});
+        for (uint32_t j = 0; j < uint32_t(pk.size()); j++)
+            if (!used[j]) b.push_back({pk[j], j});
+        const uint32_t n = uint32_t(a.size()), m = uint32_t(b.size());
         std::sort(a.begin(), a.end());
         std::sort(b.begin(), b.end());
-        std::vector<uint8_t> used(m, 0);
         for (uint32_t i = 0, j = 0; i < n && j < m;) {
             if (a[i].first < b[j].first) {
                 i++;
@@ -678,6 +695,7 @@ private:
             uint32_t ga = i1 - i, gb = j1 - j;
             if (ga == 1 && gb == 1) {
                 f.match[a[i].second] = int32_t(b[j].second);
+                used[b[j].second] = 1;
             } else {
                 for (uint32_t k = 0; k < ga; k++) {
                     uint32_t centre = uint32_t(uint64_t(k) * gb / ga), lo = centre > 32 ? centre - 32 : 0,
@@ -705,8 +723,6 @@ private:
             i = i1;
             j = j1;
         }
-        DropFar(f, p);
-        for (int32_t x : f.match) (x >= 0 ? matched_ : unmatched_)++;
     }
 
     // a match whose constants and world transform moved, for their size, over four times as far as this frame's
